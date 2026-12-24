@@ -3,9 +3,7 @@ name: CarromVisionAI - Build APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 permissions:
   contents: read
@@ -16,65 +14,52 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-
-      # 1. تحميل المشروع
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # 2. تثبيت أدوات فك الضغط
       - name: Install Unzip
         run: |
           sudo apt-get update
           sudo apt-get install -y unzip
 
-      # 3. فك ضغط ملفات ZIP
       - name: Extract ZIP Files
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/carrom-extracted"
 
           while IFS= read -r -d '' file; do
-            echo "Extracting: $file"
-
             name=$(basename "$file" .zip)
             destination="$RUNNER_TEMP/carrom-extracted/$name"
 
             mkdir -p "$destination"
             unzip -oq "$file" -d "$destination"
 
+            echo "Extracted: $file"
           done < <(
-            find "$GITHUB_WORKSPACE" \
-              -type f -iname "*.zip" \
-              -not -path "*/.git/*" \
-              -print0
+            find . -type f -iname "*.zip" \
+              -not -path "*/.git/*" -print0
           )
 
-          echo "ZIP extraction completed."
-
-      # 4. إعداد Java 17
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      # 5. إعداد Android SDK
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
 
-      # 6. تثبيت Android SDK
       - name: Install Android SDK Packages
         run: |
+          yes | sdkmanager --licenses || true
+
           sdkmanager --install \
             "platforms;android-35" \
             "build-tools;35.0.0" \
             "platform-tools"
 
-          yes | sdkmanager --licenses || true
-
-      # 7. البحث عن مشروع Android
       - name: Find Android Project
         id: project
         shell: bash
@@ -86,8 +71,7 @@ jobs:
             "$RUNNER_TEMP/carrom-extracted"
           do
             GRADLEW=$(find "$DIR" \
-              -type f \
-              -name gradlew \
+              -type f -name gradlew \
               -not -path "*/.git/*" \
               -print -quit)
 
@@ -98,67 +82,75 @@ jobs:
           done
 
           if [ -z "$PROJECT" ]; then
-            echo "ERROR: gradlew not found!"
-            find "$GITHUB_WORKSPACE" \
-              -maxdepth 5 -type f | head -200
+            echo "ERROR: Android project not found"
             exit 1
           fi
 
-          echo "Project found: $PROJECT"
+          echo "Found: $PROJECT"
           echo "dir=$PROJECT" >> "$GITHUB_OUTPUT"
 
-      # 8. إصلاح مسارات Windows القديمة
-      - name: Fix Windows Local Paths
+      - name: Fix Windows Paths
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          sed -i '/org\.gradle\.java\.home/d' gradle.properties
+          sed -i '/sdk\.dir/d' local.properties 2>/dev/null || true
+
+      # إصلاح تحميل KSP مباشرة من Maven Central
+      - name: Fix KSP Plugin Resolution
+        working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
-          echo "Searching for invalid Windows paths..."
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              resolutionStrategy {
+                  eachPlugin {
+                      if (requested.id.id == "com.google.devtools.ksp") {
+                          useModule(
+                              "com.google.devtools.ksp:symbol-processing-gradle-plugin:${requested.version}"
+                          )
+                      }
+                  }
+              }
 
-          find "$GITHUB_WORKSPACE" \
-            "$RUNNER_TEMP/carrom-extracted" \
-            -type f \( \
-              -name "gradle.properties" -o \
-              -name "local.properties" \
-            \) -not -path "*/.git/*" -print0 |
-          while IFS= read -r -d '' file; do
+              repositories {
+                  mavenCentral()
+                  google()
+                  gradlePluginPortal()
+              }
+          }
 
-            echo "Fixing: $file"
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
 
-            sed -i '/^[[:space:]]*org\.gradle\.java\.home[[:space:]]*=/d' "$file"
+          rootProject.name = "CarromVisionAI"
+          include(":app")
+          EOF
 
-            sed -i '/^[[:space:]]*sdk\.dir[[:space:]]*=/d' "$file"
+          echo "KSP resolution configured."
 
-          done
-
-          echo "JAVA_HOME=$JAVA_HOME"
-          java -version
-
-      # 9. التحقق من Gradle Wrapper
       - name: Verify Gradle Wrapper
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
-          echo "Checking Gradle files..."
-
-          ls -la
-
           chmod +x gradlew
 
-          if [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "ERROR: gradle-wrapper.jar missing!"
-            exit 1
-          fi
+          test -f gradle/wrapper/gradle-wrapper.jar
 
           ./gradlew --version
 
-      # 10. بناء التطبيق
       - name: Build Debug APK
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
           ./gradlew \
             --no-daemon \
+            --refresh-dependencies \
             --stacktrace \
             clean assembleDebug
 
-      # 11. العثور على APK
       - name: Find APK
         id: apk
         working-directory: ${{ steps.project.outputs.dir }}
@@ -170,17 +162,14 @@ jobs:
             -print -quit)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK not found!"
+            echo "APK not found!"
             exit 1
           fi
 
-          echo "APK generated successfully!"
-          echo "$APK"
-
+          echo "APK=$APK"
           echo "path=$APK" >> "$GITHUB_OUTPUT"
 
-      # 12. رفع APK إلى GitHub
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: CarromVisionAI-APK
