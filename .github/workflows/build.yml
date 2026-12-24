@@ -1,0 +1,73 @@
+name: Build CarromVisionAI APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP Archives
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip
+
+          find . -type f -name "*.zip" -not -path "./.git/*" -print0 |
+          while IFS= read -r -d '' file; do
+            echo "Extracting: $file"
+            folder="${file%.zip}"
+            mkdir -p "$folder"
+            unzip -o "$file" -d "$folder"
+          done
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Find Android Project
+        id: project
+        run: |
+          GRADLEW=$(find . -type f -name gradlew \
+            -not -path "./.git/*" | head -n 1)
+
+          if [ -z "$GRADLEW" ]; then
+            echo "ERROR: gradlew not found!"
+            echo "Project files:"
+            find . -maxdepth 4 -type f | head -200
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$GRADLEW")
+
+          echo "Project found: $PROJECT_DIR"
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarromVisionAI-APK
+          path: |
+            **/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
