@@ -17,7 +17,7 @@ jobs:
 
     steps:
 
-      # 1. تحميل ملفات المستودع
+      # 1. تحميل المشروع
       - name: Checkout Repository
         uses: actions/checkout@v4
 
@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y unzip
 
-      # 3. فك جميع ملفات ZIP
+      # 3. فك ضغط ملفات ZIP
       - name: Extract ZIP Files
         shell: bash
         run: |
@@ -49,7 +49,7 @@ jobs:
               -print0
           )
 
-          echo "Extraction completed."
+          echo "ZIP extraction completed."
 
       # 4. إعداد Java 17
       - name: Setup Java 17
@@ -64,7 +64,7 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      # 6. تثبيت Android SDK 35
+      # 6. تثبيت Android SDK
       - name: Install Android SDK Packages
         run: |
           sdkmanager --install \
@@ -74,20 +74,17 @@ jobs:
 
           yes | sdkmanager --licenses || true
 
-      # 7. العثور على مشروع Android
+      # 7. البحث عن مشروع Android
       - name: Find Android Project
         id: project
         shell: bash
         run: |
-          SEARCH_DIRS=(
-            "$GITHUB_WORKSPACE"
-            "$RUNNER_TEMP/carrom-extracted"
-          )
-
           PROJECT=""
 
-          for DIR in "${SEARCH_DIRS[@]}"; do
-
+          for DIR in \
+            "$GITHUB_WORKSPACE" \
+            "$RUNNER_TEMP/carrom-extracted"
+          do
             GRADLEW=$(find "$DIR" \
               -type f \
               -name gradlew \
@@ -98,38 +95,61 @@ jobs:
               PROJECT=$(dirname "$GRADLEW")
               break
             fi
-
           done
 
           if [ -z "$PROJECT" ]; then
-            echo "ERROR: Android Gradle project not found!"
-            echo "Searching for Gradle files..."
+            echo "ERROR: gradlew not found!"
             find "$GITHUB_WORKSPACE" \
-              "$RUNNER_TEMP/carrom-extracted" \
               -maxdepth 5 -type f | head -200
             exit 1
           fi
 
-          echo "Android project found:"
-          echo "$PROJECT"
-
+          echo "Project found: $PROJECT"
           echo "dir=$PROJECT" >> "$GITHUB_OUTPUT"
 
-      # 8. التحقق من Gradle Wrapper
+      # 8. إصلاح مسارات Windows القديمة
+      - name: Fix Windows Local Paths
+        shell: bash
+        run: |
+          echo "Searching for invalid Windows paths..."
+
+          find "$GITHUB_WORKSPACE" \
+            "$RUNNER_TEMP/carrom-extracted" \
+            -type f \( \
+              -name "gradle.properties" -o \
+              -name "local.properties" \
+            \) -not -path "*/.git/*" -print0 |
+          while IFS= read -r -d '' file; do
+
+            echo "Fixing: $file"
+
+            sed -i '/^[[:space:]]*org\.gradle\.java\.home[[:space:]]*=/d' "$file"
+
+            sed -i '/^[[:space:]]*sdk\.dir[[:space:]]*=/d' "$file"
+
+          done
+
+          echo "JAVA_HOME=$JAVA_HOME"
+          java -version
+
+      # 9. التحقق من Gradle Wrapper
       - name: Verify Gradle Wrapper
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
+          echo "Checking Gradle files..."
+
           ls -la
+
           chmod +x gradlew
 
           if [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            echo "ERROR: gradle-wrapper.jar is missing!"
+            echo "ERROR: gradle-wrapper.jar missing!"
             exit 1
           fi
 
           ./gradlew --version
 
-      # 9. بناء التطبيق
+      # 10. بناء التطبيق
       - name: Build Debug APK
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
@@ -138,10 +158,11 @@ jobs:
             --stacktrace \
             clean assembleDebug
 
-      # 10. البحث عن APK
+      # 11. العثور على APK
       - name: Find APK
         id: apk
         working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
         run: |
           APK=$(find . \
             -type f \
@@ -149,14 +170,16 @@ jobs:
             -print -quit)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK not generated!"
+            echo "ERROR: APK not found!"
             exit 1
           fi
 
-          echo "APK generated: $APK"
+          echo "APK generated successfully!"
+          echo "$APK"
+
           echo "path=$APK" >> "$GITHUB_OUTPUT"
 
-      # 11. رفع APK
+      # 12. رفع APK إلى GitHub
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
